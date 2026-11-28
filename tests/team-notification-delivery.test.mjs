@@ -146,3 +146,19 @@ test('Un résultat partiel arrête la livraison avant le lot suivant', async () 
  });
  assert.equal(calls,1);
 });
+
+test('Une réponse individuelle incomplète laisse le lot incertain', async () => {
+ const db={collection:()=>({doc:()=>({
+  get:async()=>({data:()=>({status:'active'})}),
+  collection:()=>({get:async()=>({docs:[{data:()=>({enabled:true,token:'synthetic'})}]})})
+ })})};
+ for(const responses of [[],{},[{success:true},{success:true}]]){
+  await assert.rejects(deliverTeamNotification({db,teamId:'team-b',send:async()=>({responses})}),error=>{
+   assert.equal(error.cause.message,'Réponse du transport incomplète');
+   assert.equal(error.confirmedRecipientCount,0);
+   assert.equal(error.uncertainRecipientCount,1);
+   return true;
+  });
+ }
+ assert.equal(await deliverTeamNotification({db,teamId:'team-b',send:async()=>({responses:[{success:true}]})}),1);
+});
