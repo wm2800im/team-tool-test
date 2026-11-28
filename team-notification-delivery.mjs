@@ -4,7 +4,11 @@ export async function deliverTeamNotification({ db, teamId, title, body, send })
   const tokens = await enabledTokens(team);
   for (let start = 0; start < tokens.length; start += 500) {
     try {
-      const result = await send({ tokens: tokens.slice(start, start + 500), title, body });
+      const batch = tokens.slice(start, start + 500);
+      const result = await send({ tokens: batch, title, body });
+      if (result?.responses !== undefined && (!Array.isArray(result.responses) || result.responses.length !== batch.length)) {
+        throw new Error('Réponse du transport incomplète');
+      }
       if (result?.failureCount > 0 || result?.responses?.some(response => response.success !== true)) {
         throw new Error('Le transport signale un échec individuel');
       }
