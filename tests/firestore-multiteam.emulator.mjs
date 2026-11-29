@@ -333,3 +333,21 @@ test('Les historiques de deux équipes restent distincts lors du recalcul', asyn
   assert.deepEqual(await drivers(igor, A), ['ludo']);
   await assertFails(drivers(alex, A));
 });
+
+test('La lecture des demandes et jetons est isolée pour la recette de notification', async () => {
+  await env.withSecurityRulesDisabled(async context=>{
+    const db=context.firestore();
+    for(const team of [A,B]){
+      await setDoc(doc(db,at(team,'notificationRequests','same-id')),{status:'pending',title:team});
+      await setDoc(doc(db,at(team,'pushTokens','synthetic-device')),{enabled:true,token:'synthetic-'+team});
+    }
+  });
+  const leader=ctx('zoe');
+  const requests=await getDocs(collection(leader,'teams/'+B+'/notificationRequests'));
+  assert.equal(requests.size,1);
+  assert.equal(requests.docs[0].data().title,B);
+  await assertFails(getDocs(collection(leader,'teams/'+A+'/notificationRequests')));
+  await assertFails(getDocs(collection(leader,'teams/'+A+'/pushTokens')));
+  await assertFails(getDocs(collection(ctx('alex'),'teams/'+B+'/pushTokens')));
+  await assertFails(updateDoc(doc(leader,at(A,'notificationRequests','same-id')),{status:'sent'}));
+});
