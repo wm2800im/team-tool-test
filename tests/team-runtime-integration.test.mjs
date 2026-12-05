@@ -66,4 +66,3 @@ test('Le chargement V1 n’utilise que les équipes accessibles au serveur',asyn
    activeTeamId:'team-a',profileId:'alex',roster:'alex',choices:1
  });
 });
-

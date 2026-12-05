@@ -58,4 +58,3 @@ test('un ancien appareil lié ne peut pas absorber une invitation d’une autre 
  assert.match(app,/if\(teamInvite&&await getDoc\(doc\(db,'deviceLinks',authUser\.uid\)\)/);
  assert.match(app,/fenêtre privée ou un autre navigateur/);
 });
-
