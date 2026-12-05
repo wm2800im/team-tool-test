@@ -1,0 +1,76 @@
+{
+  "observedAt": "2026-12-05 20:58:18 UTC",
+  "repository": "wm2800im/team-tool-test",
+  "mainSha": "262e92b0169c2a44a51383878351d4dc688c17be",
+  "main": {
+    "endpoint": "https://api.github.com/repos/wm2800im/team-tool-test/branches/main",
+    "protected": false,
+    "requiredContexts": []
+  },
+  "ruleset": {
+    "endpoint": "https://api.github.com/repos/wm2800im/team-tool-test/rulesets/27311218",
+    "id": 27311218,
+    "enforcement": "active",
+    "includes": [
+      "refs/heads/relais-test/recette-integration"
+    ],
+    "excludes": []
+  },
+  "mainProtectionDetails": {
+    "result": "403 Resource not accessible by integration",
+    "verified": false
+  },
+  "environmentSettings": {
+    "name": "firebase-test-rules",
+    "result": "endpoint not supported by connector",
+    "verified": false
+  },
+  "pullRequestChecks": [
+    {
+      "name": "release",
+      "conclusion": "skipped",
+      "app": 15368
+    },
+    {
+      "name": "plan",
+      "conclusion": "success",
+      "app": 15368
+    },
+    {
+      "name": "rules",
+      "conclusion": "success",
+      "app": 15368
+    },
+    {
+      "name": "rules / candidate",
+      "conclusion": "success",
+      "app": 15368
+    },
+    {
+      "name": "application / tests",
+      "conclusion": "success",
+      "app": 15368
+    },
+    {
+      "name": "candidate",
+      "conclusion": "success",
+      "app": 15368
+    },
+    {
+      "name": "tests",
+      "conclusion": "success",
+      "app": 15368
+    },
+    {
+      "name": "dashboard",
+      "conclusion": "success",
+      "app": 15368
+    }
+  ],
+  "workflowSource": {
+    "path": ".github/workflows/firebase-test-deploy.yml",
+    "blobSha": "2bd8a246502379c463a20c460218f62c929745ec"
+  },
+  "firebaseAccessed": false,
+  "settingsModified": false
+}
