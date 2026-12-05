@@ -133,3 +133,48 @@ test('Notification de bout en bout : journal durable, concurrence et reprise san
   } finally { await close(); }
 });
 
+
+test('Rapprochement : lot accepté puis résultat inconnu, aucun renvoi automatique', async () => {
+  const { db, close } = openCopyEmulator();
+  try {
+    const { processTeamNotificationRequest: processRequest } = await import('../team-notification-request.mjs');
+    const teamId = 'notification-reconciliation';
+    const team = db.collection('teams').doc(teamId);
+    await team.set({ status: 'active' });
+    for (let start = 0; start < 501; start += 500) {
+      const batch = db.batch();
+      for (let i = start; i < Math.min(start + 500, 501); i++)
+        batch.set(team.collection('pushTokens').doc(String(i)), { enabled: true, token: 'synthetic-reconcile-' + i });
+      await batch.commit();
+    }
+    const request = team.collection('notificationRequests').doc('uncertain');
+    const pending = { status: 'pending', title: 'Planning fictif', body: 'Simulation uniquement' };
+    const input = { db, teamId, requestId: 'uncertain' };
+    await request.set(pending);
+    let calls = 0;
+    await assert.rejects(processRequest({ ...input, send: async message => {
+      if (++calls === 2) throw new Error('Résultat du second lot inconnu');
+      return { responses: message.tokens.map(() => ({ success: true })) };
+    } }), /Livraison interrompue/);
+    const journal = (await request.get()).data();
+    assert.equal(journal.status, 'needs_review');
+    assert.equal(journal.confirmedRecipientCount, 500);
+    assert.equal(journal.uncertainRecipientCount, 1);
+    assert.equal(journal.remainingRecipientCount, 0);
+    assert.ok(journal.attemptId);
+    assert.equal(JSON.stringify(journal).includes('synthetic-reconcile-'), false);
+    await assert.rejects(processRequest({ ...input, send: () => assert.fail('Renvoi après lot accepté') }), /rapprochement/);
+    assert.equal(calls, 2);
+    assert.deepEqual((await request.get()).data(), journal);
+
+    // Sans accusé individuel, un transport résolu ne prouve aucun lot accepté.
+    await request.set(pending);
+    await assert.rejects(processRequest({ ...input, send: async () => undefined }), /Livraison interrompue/);
+    const missingReceipt = (await request.get()).data();
+    assert.equal(missingReceipt.status, 'needs_review');
+    assert.equal(missingReceipt.confirmedRecipientCount, 0);
+    assert.equal(missingReceipt.uncertainRecipientCount, 500);
+    assert.equal(missingReceipt.remainingRecipientCount, 1);
+    await assert.rejects(processRequest({ ...input, send: () => assert.fail('Renvoi sans accusé') }), /rapprochement/);
+  } finally { await close(); }
+});
