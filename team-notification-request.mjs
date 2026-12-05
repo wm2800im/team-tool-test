@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { deliverTeamNotification } from './team-notification-delivery.mjs';
 
 // Préparation du futur service : aucun appel depuis le runner ou l'application actuels.
@@ -29,20 +29,47 @@ export async function processTeamNotificationRequest({ db, teamId, requestId, se
   const settle = (status, counts = {}) => db.runTransaction(async tx => {
     const snapshot = await tx.get(ref);
     const data = snapshot.data();
-    if (data?.status !== 'processing' || data.attemptId !== attemptId)
-      throw new Error('Prise en charge modifiée : rapprochement requis');
+    requireClaim(data, attemptId);
     tx.update(ref, { status, ...counts });
   });
+  let batchIndex = 0;
   let transportCalls = 0;
   let recipientCount;
   try {
     recipientCount = await deliverTeamNotification({
       db, teamId, title: request.title, body: request.body,
       send: async message => {
+        const index = batchIndex++;
+        const batch = ref.collection('attempts').doc(attemptId)
+          .collection('batches').doc(String(index).padStart(6, '0'));
+        const recipientHashes = message.tokens.map(token => digest(token));
+        const manifestSha256 = digest(JSON.stringify([
+          teamId, requestId, attemptId, index, recipientHashes,
+          digest(JSON.stringify([message.title, message.body]))
+        ]));
+        // L'intention durable précède l'appel non transactionnel du transport.
+        await db.runTransaction(async tx => {
+          const [currentTeam, currentRequest] = await tx.getAll(team, ref);
+          requireClaim(currentRequest.data(), attemptId);
+          if (currentTeam.data()?.status !== 'active') throw new Error('Équipe inactive');
+          tx.create(batch, {
+            schemaVersion: 1, index, status: 'prepared',
+            recipientCount: message.tokens.length, recipientHashes, manifestSha256
+          });
+        });
         transportCalls++;
         const result = await send(message);
-        if (!Array.isArray(result?.responses))
-          throw new Error('Accusé de transport obligatoire');
+        const receipt = safeReceipt(result, message.tokens.length);
+        await db.runTransaction(async tx => {
+          const [currentRequest, currentBatch] = await tx.getAll(ref, batch);
+          requireClaim(currentRequest.data(), attemptId);
+          if (currentBatch.data()?.status !== 'prepared' ||
+              currentBatch.data()?.manifestSha256 !== manifestSha256)
+            throw new Error('Journal de lot modifié : rapprochement requis');
+          tx.update(batch, receipt);
+        });
+        if (receipt.status !== 'acknowledged')
+          throw new Error('Accusé de transport incomplet ou partiel');
         return result;
       }
     });
@@ -66,3 +93,34 @@ export async function processTeamNotificationRequest({ db, teamId, requestId, se
   return { status: 'sent', recipientCount, alreadyProcessed: false };
 }
 
+function digest(value) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function requireClaim(data, attemptId) {
+  if (data?.status !== 'processing' || data.attemptId !== attemptId)
+    throw new Error('Prise en charge modifiée : rapprochement requis');
+}
+
+function safeReceipt(result, size) {
+  // Copie une liste blanche ; jamais les erreurs, jetons ou réponses brutes.
+  if (!Array.isArray(result?.responses) || result.responses.length !== size)
+    return { status: 'invalid_ack' };
+  const responses = Array.from(result.responses);
+  if (responses.some(response => typeof response?.success !== 'boolean'))
+    return { status: 'invalid_ack' };
+  const acceptedCount = responses.filter(response => response.success).length;
+  const rejectedCount = size - acceptedCount;
+  if ((result.successCount !== undefined && result.successCount !== acceptedCount) ||
+      (result.failureCount !== undefined && result.failureCount !== rejectedCount))
+    return { status: 'invalid_ack' };
+  return {
+    status: rejectedCount ? 'partial' : 'acknowledged',
+    acceptedCount, rejectedCount,
+    responses: responses.map(response => ({
+      accepted: response.success,
+      ...(response.success && typeof response.messageId === 'string' && response.messageId
+        ? { messageIdSha256: digest(response.messageId) } : {})
+    }))
+  };
+}

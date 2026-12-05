@@ -28,7 +28,7 @@ before(async()=>{
     rules:readFileSync(new URL('../firestore.rules.multiteam.candidate.txt',import.meta.url),'utf8')
   }});
 });
-after(async()=>{if(env)await env.cleanup();});
+after(async()=>{if(env){try{await env.clearFirestore();}finally{await env.cleanup();}}});
 beforeEach(async()=>{
   await env.clearFirestore();
   await env.withSecurityRulesDisabled(async x=>{
@@ -350,4 +350,18 @@ test('La lecture des demandes et jetons est isolée pour la recette de notificat
   await assertFails(getDocs(collection(leader,'teams/'+A+'/pushTokens')));
   await assertFails(getDocs(collection(ctx('alex'),'teams/'+B+'/pushTokens')));
   await assertFails(updateDoc(doc(leader,at(A,'notificationRequests','same-id')),{status:'sent'}));
+});
+
+test('Les journaux de transport restent inaccessibles aux clients, y compris au responsable', async () => {
+  const path = at(B, 'notificationRequests', 'journal-test') + '/attempts/synthetic-attempt/batches/000000';
+  await env.withSecurityRulesDisabled(async context => {
+    await setDoc(doc(context.firestore(), path), {
+      status: 'acknowledged', manifestSha256: 'synthetic-hash', recipientHashes: ['synthetic-recipient']
+    });
+  });
+  for (const name of ['igor', 'zoe', 'alex']) {
+    await assertFails(getDoc(doc(ctx(name), path)));
+    await assertFails(getDocs(collection(ctx(name), path.slice(0, path.lastIndexOf('/')))));
+    await assertFails(setDoc(doc(ctx(name), path), { status: 'prepared' }));
+  }
 });
