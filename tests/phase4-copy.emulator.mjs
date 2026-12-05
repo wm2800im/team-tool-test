@@ -51,3 +51,85 @@ test('Firestore : reprise durable, comparaison complète et retour arrière', as
     await close();
   }
 });
+
+test('Notification de bout en bout : journal durable, concurrence et reprise sans double envoi', async () => {
+  const { db, close } = openCopyEmulator();
+  try {
+    const { processTeamNotificationRequest: processRequest } = await import('../team-notification-request.mjs');
+    const teamId = 'notification-rehearsal';
+    const team = db.collection('teams').doc(teamId);
+    const other = db.collection('teams').doc('notification-other');
+    const request = team.collection('notificationRequests').doc('same-id');
+    const otherRequest = other.collection('notificationRequests').doc('same-id');
+    const pending = { status: 'pending', title: 'Planning fictif', body: 'Simulation uniquement' };
+    await team.set({ status: 'active' });
+    await other.set({ status: 'active' });
+    await request.set(pending);
+    await otherRequest.set(pending);
+    await team.collection('pushTokens').doc('device').set({ enabled: true, token: 'synthetic-own' });
+    await other.collection('pushTokens').doc('device').set({ enabled: true, token: 'synthetic-other' });
+    const input = { db, teamId, requestId: 'same-id' };
+    let calls = 0;
+    let entered, release;
+    const started = new Promise(resolve => { entered = resolve; });
+    const waiting = new Promise(resolve => { release = resolve; });
+    const first = processRequest({ ...input, send: async message => {
+      calls++;
+      assert.deepEqual(message.tokens, ['synthetic-own']);
+      entered();
+      await waiting;
+      return { responses: [{ success: true }] };
+    } });
+    try {
+      await started;
+      await assert.rejects(processRequest({ ...input, send: () => assert.fail('Envoi concurrent') }), /rapprochement/);
+    } finally { release(); }
+    assert.equal((await first).status, 'sent');
+    assert.equal((await request.get()).data().recipientCount, 1);
+    assert.deepEqual((await otherRequest.get()).data(), pending);
+    assert.equal((await processRequest({ ...input, send: () => assert.fail('Double envoi') })).alreadyProcessed, true);
+    assert.equal(calls, 1);
+
+    // Perte réseau avant le transport : retour à pending et reprise sûre.
+    await request.set(pending);
+    let teamLookups = 0;
+    const disconnected = {
+      collection: root => ({ doc: id => {
+        const original = db.collection(root).doc(id);
+        if (++teamLookups === 2) return {
+          get: async () => { throw new Error('Réseau avant transport'); }
+        };
+        return original;
+      } }),
+      runTransaction: db.runTransaction.bind(db)
+    };
+    await assert.rejects(processRequest({ ...input, db: disconnected, send: () => assert.fail('Transport prématuré') }), /Réseau avant transport/);
+    assert.equal((await request.get()).data().status, 'pending');
+    await processRequest({ ...input, send: async () => ({ responses: [{ success: true }] }) });
+
+    // Réponse transport perdue : arrêt et aucun renvoi automatique.
+    await request.set(pending);
+    await assert.rejects(processRequest({ ...input, send: async () => { throw new Error('Réponse perdue'); } }), /Livraison interrompue/);
+    assert.equal((await request.get()).data().status, 'needs_review');
+    assert.equal((await request.get()).data().uncertainRecipientCount, 1);
+    await assert.rejects(processRequest({ ...input, send: () => assert.fail('Renvoi incertain') }), /rapprochement/);
+
+    // Arrêt brutal ou journal inaccessible après transport : processing reste bloquant.
+    await request.set(pending);
+    let transactions = 0;
+    const lostJournal = { collection: db.collection.bind(db), runTransaction: (...args) => {
+      if (++transactions === 2) throw new Error('Journal indisponible');
+      return db.runTransaction(...args);
+    } };
+    await assert.rejects(processRequest({ ...input, db: lostJournal, send: async () => ({ responses: [{ success: true }] }) }), /Journal indisponible/);
+    assert.equal((await request.get()).data().status, 'processing');
+    await assert.rejects(processRequest({ ...input, send: () => assert.fail('Renvoi après interruption') }), /rapprochement/);
+
+    // Permissions refusées pendant la prise en charge : aucun transport.
+    const denied = { collection: db.collection.bind(db), runTransaction: async () => {
+      throw Object.assign(new Error('Permission refusée'), { code: 7 });
+    } };
+    await assert.rejects(processRequest({ ...input, db: denied, send: () => assert.fail('Permission refusée') }), { code: 7 });
+  } finally { await close(); }
+});
+
