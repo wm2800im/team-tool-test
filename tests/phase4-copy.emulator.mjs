@@ -118,7 +118,7 @@ test('Notification de bout en bout : journal durable, concurrence et reprise san
     await request.set(pending);
     let transactions = 0;
     const lostJournal = { collection: db.collection.bind(db), runTransaction: (...args) => {
-      if (++transactions === 2) throw new Error('Journal indisponible');
+      if (++transactions === 4) throw new Error('Journal indisponible');
       return db.runTransaction(...args);
     } };
     await assert.rejects(processRequest({ ...input, db: lostJournal, send: async () => ({ responses: [{ success: true }] }) }), /Journal indisponible/);
@@ -162,6 +162,9 @@ test('Rapprochement : lot accepté puis résultat inconnu, aucun renvoi automati
     assert.equal(journal.uncertainRecipientCount, 1);
     assert.equal(journal.remainingRecipientCount, 0);
     assert.ok(journal.attemptId);
+    const lots = (await request.collection('attempts').doc(journal.attemptId).collection('batches').get()).docs;
+    assert.deepEqual(lots.map(entry => entry.data().status), ['acknowledged', 'prepared']);
+    assert.deepEqual(lots.map(entry => entry.data().recipientCount), [500, 1]);
     assert.equal(JSON.stringify(journal).includes('synthetic-reconcile-'), false);
     await assert.rejects(processRequest({ ...input, send: () => assert.fail('Renvoi après lot accepté') }), /rapprochement/);
     assert.equal(calls, 2);
@@ -176,5 +179,89 @@ test('Rapprochement : lot accepté puis résultat inconnu, aucun renvoi automati
     assert.equal(missingReceipt.uncertainRecipientCount, 500);
     assert.equal(missingReceipt.remainingRecipientCount, 1);
     await assert.rejects(processRequest({ ...input, send: () => assert.fail('Renvoi sans accusé') }), /rapprochement/);
+  } finally { await close(); }
+});
+
+test('Journal par lot : intentions et accusés durables sans jetons ni renvoi aveugle', async () => {
+  const { db, close } = openCopyEmulator();
+  try {
+    const { processTeamNotificationRequest: processRequest } = await import('../team-notification-request.mjs');
+    const { createHash } = await import('node:crypto');
+    const hash = value => createHash('sha256').update(value).digest('hex');
+    const teamId = 'notification-batch-journal';
+    const team = db.collection('teams').doc(teamId);
+    await team.set({ status: 'active' });
+    const batch = db.batch();
+    for (let i = 0; i < 3; i++)
+      batch.set(team.collection('pushTokens').doc(String(i)), { enabled: true, token: 'synthetic-ledger-' + i });
+    await batch.commit();
+    const pending = { status: 'pending', title: 'Planning fictif', body: 'Simulation uniquement' };
+    const request = team.collection('notificationRequests').doc('request');
+    const input = { db, teamId, requestId: 'request' };
+    const journals = async () => {
+      const current = (await request.get()).data();
+      return (await request.collection('attempts').doc(current.attemptId).collection('batches').get()).docs;
+    };
+    const success = message => ({
+      responses: message.tokens.map(() => ({ success: true, messageId: 'synthetic-ledger-secret' }))
+    });
+    await request.set(pending);
+    await processRequest({ ...input, send: async message => {
+      const [intent] = await journals();
+      assert.equal(intent.data().status, 'prepared');
+      assert.deepEqual(intent.data().recipientHashes, message.tokens.map(hash));
+      const attemptId = (await request.get()).data().attemptId;
+      assert.equal(intent.data().manifestSha256, hash(JSON.stringify([
+        teamId, 'request', attemptId, 0, message.tokens.map(hash),
+        hash(JSON.stringify([pending.title, pending.body]))
+      ])));
+      return success(message);
+    } });
+    const [completed] = await journals();
+    assert.equal(completed.data().status, 'acknowledged');
+    assert.equal(completed.data().acceptedCount, 3);
+    assert.equal(completed.data().responses[0].messageIdSha256, hash('synthetic-ledger-secret'));
+    assert.equal(JSON.stringify(completed.data()).includes('synthetic-ledger-'), false);
+
+    // Perte avant intention, après acceptation, puis après écriture de l'accusé.
+    for (const [failAt, afterCommit, expectedStatus, expectedBatch, expectedCalls] of [
+      [2, false, 'pending', undefined, 0],
+      [2, true, 'pending', 'prepared', 0],
+      [3, false, 'needs_review', 'prepared', 1],
+      [3, true, 'needs_review', 'acknowledged', 1]
+    ]) {
+      await request.set(pending);
+      let transactions = 0, sends = 0;
+      const faulty = { collection: db.collection.bind(db), runTransaction: async (...args) => {
+        const n = ++transactions;
+        if (n === failAt && !afterCommit) throw new Error('Journal indisponible');
+        const result = await db.runTransaction(...args);
+        if (n === failAt) throw new Error('Réponse du journal perdue');
+        return result;
+      } };
+      await assert.rejects(processRequest({ ...input, db: faulty, send: async message => {
+        sends++;
+        return success(message);
+      } }));
+      assert.equal((await request.get()).data().status, expectedStatus);
+      assert.equal((await journals())[0]?.data().status, expectedBatch);
+      assert.equal(sends, expectedCalls);
+      if (expectedStatus === 'needs_review')
+        await assert.rejects(processRequest({ ...input, send: () => assert.fail('Renvoi incertain') }), /rapprochement/);
+    }
+
+    // Réponses partielles, creuses ou contradictoires : le journal garde uniquement une liste blanche.
+    for (const [result, status] of [
+      [{ responses: [{ success: true }, { success: false, error: 'synthetic-ledger-secret' }, { success: true }] }, 'partial'],
+      [{ responses: new Array(3) }, 'invalid_ack'],
+      [{ responses: [{ success: true }, { success: true }, { success: true }], failureCount: 1 }, 'invalid_ack']
+    ]) {
+      await request.set(pending);
+      await assert.rejects(processRequest({ ...input, send: async () => result }), /Livraison interrompue/);
+      const [entry] = await journals();
+      assert.equal(entry.data().status, status);
+      assert.equal(JSON.stringify(entry.data()).includes('synthetic-ledger-'), false);
+      assert.equal((await request.get()).data().status, 'needs_review');
+    }
   } finally { await close(); }
 });

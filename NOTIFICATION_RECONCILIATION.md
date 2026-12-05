@@ -4,7 +4,7 @@
 
 Procédure préparée pour le futur service privilégié TEST. Le processeur reste sans raccordement au runner, à l’application et à Firebase Messaging. Ce document n’autorise aucun accès Firebase réel, aucune modification de données, de droits ou de règles. Les tâches planifiées exécutent uniquement les simulations et les tests sur `demo-teamtool-multiteam`.
 
-La recette de base est fusionnée en [PR #47](https://github.com/wm2800im/team-tool-test/pull/47). Le code examiné est celui de main au commit `f4b3fff9afb8dcd9ce6ea9d94c9d9a8dbdeab7a6`.
+La recette de base est fusionnée en [PR #47](https://github.com/wm2800im/team-tool-test/pull/47). La recette du journal par lot complète ce socle ; sa preuve est liée à la PR et au SHA des contrôles GitHub.
 
 ## Décisions conservatoires
 
@@ -31,9 +31,13 @@ Une opération réelle de rapprochement sort du périmètre des tâches planifi�
 
 ## Limites constatées et prochaine réalisation
 
-Le processeur actuel conserve les compteurs d’erreur et attemptId. Il ne conserve ni les accusés individuels ni un manifeste stable des destinataires par lot. Après un arrêt brutal, il ne permet donc pas de prouver quels destinataires ont été acceptés, ni de reprendre automatiquement un suffixe sans risque de doublon. Aucune garantie de livraison exactement une fois.
+Le processeur conserve désormais une intention durable avant chaque appel transport, sous `teams/{teamId}/notificationRequests/{requestId}/attempts/{attemptId}/batches/{index}`. Le manifeste conserve les empreintes SHA-256 des destinataires dans l’ordre du lot, une empreinte liée à l’équipe, la demande, la tentative, l’index et le contenu du message. Les jetons et le contenu du message ne sont pas recopiés dans le journal. Le lot reste prepared si le résultat est perdu ; un accusé complet devient acknowledged, un résultat partiel partial et une réponse invalide invalid_ack. Les réponses conservées contiennent seulement l’acceptation et, si fourni, l’empreinte du messageId. Les erreurs brutes ne sont jamais conservées.
 
-La prochaine réalisation prête est un journal durable par lot, avec manifeste stable sous empreinte et accusés nécessaires au rapprochement, bornés et sans jetons bruts. Tester les pannes avant appel, après acceptation mais avant écriture du journal et après écriture avec réponse perdue. Préserver le blocage des résultats inconnus et vérifier la confidentialité des journaux avant tout raccordement au service réel.
+Les horodatages natifs createTime/updateTime des documents permettent d’examiner l’ordre des écritures. Les empreintes restent des identifiants pseudonymes à protéger ; elles ne rendent pas le journal public. Les clients applicatifs ne peuvent ni lire, ni lister, ni modifier ces journaux selon les règles candidates testées. Un accusé écrit puis sa réponse perdue peut coexister avec un statut parent needs_review : le journal doit être examiné, jamais remis automatiquement en attente.
+
+Après un arrêt brutal avec une intention seule, les destinataires acceptés restent inconnus. Le manifeste ne permet pas de retrouver un jeton supprimé ni de garantir une livraison exactement une fois. Les empreintes ne sont pas une signature contre un service privilégié malveillant.
+
+La prochaine réalisation prête est un rapport de rapprochement en lecture seule vérifiant les empreintes et distinguant les intentions des accusés, sans renvoi ni écriture de résolution. Ensuite vérifier l’identité du futur service, ses droits sur les journaux et la conservation des preuves avant tout raccordement réel. Les tests injectent les pannes avant intention, après acceptation mais avant écriture de l’accusé et après écriture avec réponse perdue ; tous les résultats inconnus restent bloqués.
 
 ## Critères vérifiés sur émulateur
 
