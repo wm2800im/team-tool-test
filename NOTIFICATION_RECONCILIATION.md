@@ -37,7 +37,7 @@ Les horodatages natifs createTime/updateTime des documents permettent d’examin
 
 Après un arrêt brutal avec une intention seule, les destinataires acceptés restent inconnus. Le manifeste ne permet pas de retrouver un jeton supprimé ni de garantir une livraison exactement une fois. Les empreintes ne sont pas une signature contre un service privilégié malveillant.
 
-La prochaine réalisation prête est un rapport de rapprochement en lecture seule vérifiant les empreintes et distinguant les intentions des accusés, sans renvoi ni écriture de résolution. Ensuite vérifier l’identité du futur service, ses droits sur les journaux et la conservation des preuves avant tout raccordement réel. Les tests injectent les pannes avant intention, après acceptation mais avant écriture de l’accusé et après écriture avec réponse perdue ; tous les résultats inconnus restent bloqués.
+Le rapport hors ligne `notification-reconciliation-report.mjs` vérifie maintenant les empreintes, les chemins de tentative, les schémas et les compteurs d’accusés, sans renvoi ni écriture de résolution. La prochaine recette reliera une demande créée par un client autorisé sur émulateur au transport fictif, puis à ce rapport. Ensuite vérifier l’identité du futur service, ses droits sur les journaux et la conservation des preuves avant tout raccordement réel. Les tests injectent les pannes avant intention, après acceptation mais avant écriture de l’accusé et après écriture avec réponse perdue ; tous les résultats inconnus restent bloqués.
 
 ## Critères vérifiés sur émulateur
 
@@ -49,3 +49,15 @@ La prochaine réalisation prête est un rapport de rapprochement en lecture seul
 - La demande d’une autre équipe de même identifiant reste intacte ; aucun jeton brut ne figure dans les compteurs et métadonnées du journal.
 
 Ces essais restent des simulations de transport. Les suites de règles Firestore contrôlent séparément l’isolation des clients. Les privilèges du futur service et l’accès à ses journaux restent à vérifier avant activation.
+
+## Utilisation du rapport hors ligne
+
+Exécuter `node notification-reconciliation-report.mjs "export-simulation.json"` sur un fichier local. Le module n’importe aucun SDK Firebase, ne lit aucun identifiant d’accès et n’effectue aucune requête réseau. Il écrit seulement le rapport JSON sur la sortie standard et ne modifie pas le fichier source. Aucun export Firebase réel n’est ajouté ou lancé.
+
+L’entrée contient `teamId`, `requestId`, `request` (données de la demande, incluant attemptId et le contenu nécessaire au recalcul de l’empreinte) et `batches` sous la forme `[{path, data}]` pour les documents de cette tentative. L’export de simulation peut contenir du contenu privé : le conserver localement, jamais dans GitHub. Les tests produisent exclusivement des données fictives.
+
+La sortie ne recopie ni contenu du message, ni identifiant de destinataire, ni empreinte individuelle. Elle indique les seuls comptes observés : destinataires acceptés ou rejetés par le transport et destinataires au résultat inconnu. Une contradiction avec les compteurs needs_review, un lot manquant détectable, un changement de contenu ou une preuve altérée donne `integrity: invalid` et retire les comptes fiables. L’empreinte inputSha256 de la commande identifie les octets du fichier analysé ; elle n’authentifie pas leur origine.
+
+`integrity: valid` signifie uniquement que les preuves observées sont cohérentes entre elles. Le rapport indique toujours `evidenceScope: observed_batches_only`, `completenessProven: false`, `requiresReview: true`, `canRetry: false` et `deliveryProven: false`. Un export hors ligne ne peut prouver sa fraîcheur, l’arrêt de l’exécutant ni l’absence d’une queue omise lorsque l’état de la demande ne l’expose pas. Il ne faut jamais l’utiliser comme autorisation d’envoi ou de clôture.
+
+La commande termine avec le code 0 pour des preuves observées cohérentes, 2 pour des preuves invalides/indisponibles ou une entrée illisible. Le code 0 ne signifie pas que la livraison est prouvée ou que la reprise est autorisée. Les erreurs de lecture ou JSON restent génériques, sans recopier le chemin ni le contenu.

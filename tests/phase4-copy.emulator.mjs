@@ -165,6 +165,15 @@ test('Rapprochement : lot accepté puis résultat inconnu, aucun renvoi automati
     const lots = (await request.collection('attempts').doc(journal.attemptId).collection('batches').get()).docs;
     assert.deepEqual(lots.map(entry => entry.data().status), ['acknowledged', 'prepared']);
     assert.deepEqual(lots.map(entry => entry.data().recipientCount), [500, 1]);
+    const { reportNotificationReconciliation: report } = await import('../notification-reconciliation-report.mjs');
+    const beforeReport = JSON.stringify(journal);
+    const review = report({ teamId, requestId: 'uncertain', request: journal,
+      batches: lots.map(entry => ({ path: entry.ref.path, data: entry.data() })) });
+    assert.equal(review.integrity, 'valid');
+    assert.equal(review.counts.acceptedByTransport, 500);
+    assert.equal(review.counts.unknown, 1);
+    assert.equal(review.canRetry, false);
+    assert.equal(JSON.stringify((await request.get()).data()), beforeReport);
     assert.equal(JSON.stringify(journal).includes('synthetic-reconcile-'), false);
     await assert.rejects(processRequest({ ...input, send: () => assert.fail('Renvoi après lot accepté') }), /rapprochement/);
     assert.equal(calls, 2);
