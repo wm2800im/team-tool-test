@@ -365,3 +365,72 @@ test('Les journaux de transport restent inaccessibles aux clients, y compris au 
     await assertFails(setDoc(doc(ctx(name), path), { status: 'prepared' }));
   }
 });
+
+test('Notification complète : demande client autorisée, service simulé et rapport isolé', async () => {
+  const { openCopyEmulator } = await import('../phase4-firestore-emulator.mjs');
+  const { processTeamNotificationRequest: processRequest } = await import('../team-notification-request.mjs');
+  const { reportNotificationReconciliation: report } = await import('../notification-reconciliation-report.mjs');
+  const { db, close } = openCopyEmulator();
+  try {
+    const leader = ctx('zoe'), member = ctx('alex');
+    const pending = { status: 'pending', title: 'Planning TEST fictif', body: 'Transport simulé uniquement' };
+    await assertSucceeds(setDoc(ref(member, at(B, 'pushTokens', users.alex.uid)), {
+      memberId: 'alex', enabled: true, token: 'synthetic-e2e-b'
+    }));
+    await assertSucceeds(setDoc(ref(ctx('ludo'), at(A, 'pushTokens', users.ludo.uid)), {
+      memberId: 'ludo', enabled: true, token: 'synthetic-e2e-a'
+    }));
+    await assertSucceeds(setDoc(ref(ctx('igor'), at(A, 'notificationRequests', 'e2e')), pending));
+    const legacy = db.doc('notificationRequests/synthetic-legacy-e2e');
+    await legacy.create(pending);
+    await assertFails(setDoc(ref(member, at(B, 'notificationRequests', 'member-denied')), pending));
+    await assertFails(setDoc(ref(leader, at(A, 'notificationRequests', 'foreign-denied')), pending));
+    await assertSucceeds(setDoc(ref(leader, at(B, 'notificationRequests', 'e2e')), pending));
+
+    let calls = 0;
+    const input = { db, teamId: B, requestId: 'e2e', send: async message => {
+      calls++;
+      assert.deepEqual(message, { tokens: ['synthetic-e2e-b'], title: pending.title, body: pending.body });
+      return { responses: [{ success: true, messageId: 'synthetic-accept-e2e' }] };
+    } };
+    assert.equal((await processRequest(input)).status, 'sent');
+    assert.equal((await getDoc(ref(leader, at(B, 'notificationRequests', 'e2e')))).data().status, 'sent');
+    await assertFails(getDoc(ref(member, at(B, 'notificationRequests', 'e2e'))));
+    await assertFails(updateDoc(ref(leader, at(B, 'notificationRequests', 'e2e')), { status: 'pending' }));
+    await processRequest({ ...input, send: () => assert.fail('Renvoi d’une demande envoyée') });
+    assert.equal(calls, 1);
+
+    const inspect = async requestId => {
+      const request = db.doc(at(B, 'notificationRequests', requestId));
+      const data = (await request.get()).data();
+      const batches = (await request.collection('attempts').doc(data.attemptId).collection('batches').get()).docs;
+      for (const batch of batches) {
+        await assertFails(getDoc(ref(leader, batch.ref.path)));
+        await assertFails(getDoc(ref(member, batch.ref.path)));
+      }
+      return report({ teamId: B, requestId, request: data,
+        batches: batches.map(batch => ({ path: batch.ref.path, data: batch.data() })) });
+    };
+    const accepted = await inspect('e2e');
+    assert.equal(accepted.integrity, 'valid');
+    assert.equal(accepted.counts.acceptedByTransport, 1);
+    assert.equal(accepted.canRetry, false);
+    assert.equal(accepted.deliveryProven, false);
+
+    // La même chaîne conserve l’incertitude si la réponse du transport est perdue.
+    await assertSucceeds(setDoc(ref(leader, at(B, 'notificationRequests', 'e2e-uncertain')), pending));
+    await assert.rejects(processRequest({ ...input, requestId: 'e2e-uncertain',
+      send: async () => { throw new Error('Réponse simulée perdue'); }
+    }), /Livraison interrompue/);
+    const unknown = await inspect('e2e-uncertain');
+    assert.equal(unknown.integrity, 'valid');
+    assert.equal(unknown.counts.unknown, 1);
+    assert.equal(unknown.canRetry, false);
+    await assertFails(updateDoc(ref(leader, at(B, 'notificationRequests', 'e2e-uncertain')), { status: 'pending' }));
+    await assert.rejects(processRequest({ ...input, requestId: 'e2e-uncertain',
+      send: () => assert.fail('Renvoi incertain')
+    }), /rapprochement/);
+    assert.deepEqual((await db.doc(at(A, 'notificationRequests', 'e2e')).get()).data(), pending);
+    assert.deepEqual((await legacy.get()).data(), pending);
+  } finally { await close(); }
+});
