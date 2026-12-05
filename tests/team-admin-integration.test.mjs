@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const config=readFileSync(new URL('../public-config.js',import.meta.url),'utf8');
@@ -9,7 +10,7 @@ const sw=readFileSync(new URL('../service-worker.js',import.meta.url),'utf8');
 
 test('fichiers de gestion syntaxiquement valides',()=>{
  for(const file of ['app.js','team-admin-core.mjs']){
-  const p=spawnSync(process.execPath,['--check',new URL('../'+file,import.meta.url).pathname],{encoding:'utf8'});
+  const p=spawnSync(process.execPath,['--check',fileURLToPath(new URL('../'+file,import.meta.url))],{encoding:'utf8'});
   assert.equal(p.status,0,p.stderr);
  }
 });

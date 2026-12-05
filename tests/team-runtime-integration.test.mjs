@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const cfg=readFileSync(new URL('../public-config.js',import.meta.url),'utf8');
 const sw=readFileSync(new URL('../service-worker.js',import.meta.url),'utf8');
@@ -11,7 +12,7 @@ test('le runtime multi-équipes reste désactivé par défaut',()=>{
 });
 test('les scripts runtime sont syntaxiquement valides',()=>{
  for(const filename of ['app.js','team-runtime-core.mjs','multi-team-core.mjs']){
-  const result=spawnSync(process.execPath,['--check',new URL('../'+filename,import.meta.url).pathname],{encoding:'utf8'});
+  const result=spawnSync(process.execPath,['--check',fileURLToPath(new URL('../'+filename,import.meta.url))],{encoding:'utf8'});
   assert.equal(result.status,0,filename+': '+result.stderr);
  }
 });
