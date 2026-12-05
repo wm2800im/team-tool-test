@@ -2,7 +2,7 @@
 
 ## Fonction préparée
 
-`verifyRulesRollbackProvenance`, dans `phase4-rules-release.mjs`, analyse des valeurs déjà fournies par l’appelant. Elle n’importe aucun client réseau, ne lit aucun secret et ne publie rien. Elle n’est pas raccordée au workflow de publication.
+`verifyRulesRollbackProvenance`, dans `phase4-rules-release.mjs`, analyse des valeurs déjà fournies par l’appelant. Elle n’importe aucun client réseau, ne lit aucun secret et ne publie rien. Son raccordement est proposé dans une [PR de workflow séparée](PHASE4_WORKFLOW_ROLLBACK_REVIEW.md), laissée non fusionnée en revue manuelle.
 
 Entrées :
 
@@ -41,4 +41,4 @@ L’instantané current ne garantit pas une opération atomique ultérieure. Le 
 
 Les essais hors ligne couvrent la référence correcte, la corruption, le remplacement du manifeste, un autre projet, un ruleset existant de même contenu mais d’un autre nom, une source modifiée ou renommée, les doublons, l’ordre des fichiers, la dérive de release et les JSON illisibles.
 
-Prochaine tâche : préparer une PR distincte qui raccorde le vérificateur au workflow avec une référence d’artefact contrôlée. Cette PR de workflow restera en revue manuelle. Ni sa préparation ni les tests n’autorisent publication, retour arrière réel ou modification d’accès.
+La PR distincte de raccordement avec référence d’artefact contrôlée est préparée et reste en revue manuelle. Ni sa préparation ni les tests n’autorisent publication, retour arrière réel ou modification d’accès.
