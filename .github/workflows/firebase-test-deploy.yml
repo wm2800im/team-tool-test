@@ -15,6 +15,9 @@ on:
       rollback_ruleset:
         description: Identifiant du ruleset précédent issu de la sauvegarde
         type: string
+      rollback_reference:
+        description: JSON de référence de la sauvegarde, copié depuis le lancement approuvé
+        type: string
 
 permissions:
   contents: read
@@ -58,8 +61,10 @@ jobs:
       - name: Préparer le paquet vérifiable
         run: |
           mkdir release-plan
-          cp firestore.rules.multiteam.candidate.txt release-plan/
-          (cd release-plan && sha256sum firestore.rules.multiteam.candidate.txt > SHA256SUMS && sha256sum --check SHA256SUMS)
+          cp firestore.rules.multiteam.candidate.txt phase4-rules-release.mjs phase4-rollback-artifact.mjs release-plan/
+          mkdir release-plan/scripts
+          cp scripts/phase4-rollback-proof.mjs release-plan/scripts/
+          (cd release-plan && sha256sum firestore.rules.multiteam.candidate.txt phase4-rules-release.mjs phase4-rollback-artifact.mjs scripts/phase4-rollback-proof.mjs > SHA256SUMS && sha256sum --check SHA256SUMS)
           printf '%s\n' "$GITHUB_SHA" > release-plan/COMMIT
       - uses: actions/upload-artifact@v4
         with:
@@ -68,32 +73,80 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.repository_id == '1356239565' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.operation != 'plan' && vars.FIREBASE_TEST_RELEASE_APPROVED_ENVIRONMENT_READY == 'true'
+    if: github.repository_id == '1356239565' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.operation == 'publish' || inputs.operation == 'rollback') && vars.FIREBASE_TEST_RELEASE_APPROVED_ENVIRONMENT_READY == 'true'
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: firebase-test-rules
     permissions:
       id-token: write
+      actions: read
     env:
       API: https://firebaserules.googleapis.com/v1/projects/team-tool-test-data
       ROOT: projects/team-tool-test-data
       EXPECTED: ${{ inputs.expected_ruleset }}
       PREVIOUS: ${{ inputs.rollback_ruleset }}
       OPERATION: ${{ inputs.operation }}
+      ROLLBACK_REFERENCE: ${{ inputs.rollback_reference }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: firebase-test-rules-plan
           path: release-plan
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Vérifier les paramètres et le paquet
         run: |
           set -euo pipefail
+          [[ "$OPERATION" == publish || "$OPERATION" == rollback ]]
           [[ "$EXPECTED" =~ ^[A-Za-z0-9_-]+$ ]]
           if [[ "$OPERATION" == rollback ]]; then
-            [[ "$PREVIOUS" =~ ^[A-Za-z0-9_-]+$ && "$PREVIOUS" != "$EXPECTED" ]]
+            [[ "$PREVIOUS" =~ ^[A-Za-z0-9_-]+$ && "$PREVIOUS" != "$EXPECTED" && -n "$ROLLBACK_REFERENCE" ]]
           fi
           (cd release-plan && sha256sum --check SHA256SUMS && [[ "$(cat COMMIT)" == "$GITHUB_SHA" ]])
+      - name: Lire la référence indépendante de retour arrière
+        id: rollback_reference
+        if: inputs.operation == 'rollback'
+        run: node release-plan/scripts/phase4-rollback-proof.mjs reference
+      - name: Vérifier le lancement source et l’artefact GitHub TEST
+        if: inputs.operation == 'rollback'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKUP_RUN_ID: ${{ steps.rollback_reference.outputs.run_id }}
+          BACKUP_RUN_ATTEMPT: ${{ steps.rollback_reference.outputs.run_attempt }}
+          BACKUP_ARTIFACT_ID: ${{ steps.rollback_reference.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          umask 077
+          github_get() { curl -fsS --connect-timeout 10 --max-time 30 --retry 1 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "$@"; }
+          github_get "https://api.github.com/repos/wm2800im/team-tool-test/actions/runs/$BACKUP_RUN_ID/attempts/$BACKUP_RUN_ATTEMPT" > rollback-run.json
+          github_get "https://api.github.com/repos/wm2800im/team-tool-test/actions/artifacts/$BACKUP_ARTIFACT_ID" > rollback-artifact.json
+          node release-plan/scripts/phase4-rollback-proof.mjs metadata
+      - uses: actions/download-artifact@v4
+        if: inputs.operation == 'rollback'
+        with:
+          artifact-ids: ${{ steps.rollback_reference.outputs.artifact_id }}
+          run-id: ${{ steps.rollback_reference.outputs.run_id }}
+          repository: wm2800im/team-tool-test
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: rollback-artifact
+      - name: Déchiffrer uniquement les fichiers fixes et vérifier la sauvegarde
+        if: inputs.operation == 'rollback'
+        env:
+          BACKUP_KEY: ${{ secrets.FIREBASE_TEST_RULES_BACKUP_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ -n "$BACKUP_KEY" ]]
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:BACKUP_KEY -in rollback-artifact/firebase-test-rules-backup.tar.gz.enc -out rollback.tar.gz
+          mkdir rollback-backup
+          for file in release.json ruleset.json SHA256SUMS; do
+            tar -xzOf rollback.tar.gz "./$file" | head -c 2097153 > "rollback-backup/$file"
+            [[ "$(wc -c < "rollback-backup/$file")" -le 2097152 ]]
+          done
+          node release-plan/scripts/phase4-rollback-proof.mjs backup
       - id: auth
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
         with:
@@ -117,6 +170,7 @@ jobs:
           (cd rules-backup && sha256sum release.json ruleset.json > SHA256SUMS)
           rm rules-backup/release.json rules-backup/ruleset.json
       - name: Conserver et vérifier la sauvegarde privée
+        id: backup_seal
         env:
           TOKEN: ${{ steps.auth.outputs.auth_token }}
           BACKUP_KEY: ${{ secrets.FIREBASE_TEST_RULES_BACKUP_KEY }}
@@ -131,11 +185,36 @@ jobs:
           mkdir restored-backup
           openssl enc -d -aes-256-cbc -pbkdf2 -pass env:BACKUP_KEY -in firebase-test-rules-backup.tar.gz.enc | tar -xz -C restored-backup
           (cd restored-backup && sha256sum --check SHA256SUMS)
+          printf 'checksums_sha256=%s\n' "$(sha256sum rules-backup/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
+        id: backup_upload
         with:
           name: firebase-test-rules-backup-${{ github.run_id }}-${{ github.run_attempt }}
           path: firebase-test-rules-backup.tar.gz.enc
           if-no-files-found: error
+      - name: Conserver la référence indépendante de cette sauvegarde
+        env:
+          NEW_ARTIFACT_ID: ${{ steps.backup_upload.outputs.artifact-id }}
+          NEW_ARTIFACT_DIGEST: ${{ steps.backup_upload.outputs.artifact-digest }}
+          BACKUP_CHECKSUMS_SHA256: ${{ steps.backup_seal.outputs.checksums_sha256 }}
+        run: |
+          set -euo pipefail
+          reference=$(node release-plan/scripts/phase4-rollback-proof.mjs create-reference)
+          {
+            echo "### Référence de sauvegarde TEST à conserver"
+            echo 'Cette référence ne sera utilisable qu’après réussite complète du lancement et revue de sa provenance.'
+            printf '\n\x60\x60\x60json\n%s\n\x60\x60\x60\n' "$reference"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Relier le retour arrière à la sauvegarde approuvée
+        if: inputs.operation == 'rollback'
+        env:
+          TOKEN: ${{ steps.auth.outputs.auth_token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          curl -fsS -H "Authorization: Bearer $TOKEN" "$API/rulesets/$PREVIOUS" > rollback-target.json
+          curl -fsS -H "Authorization: Bearer $TOKEN" "$API/releases/cloud.firestore" > rollback-current.json
+          node release-plan/scripts/phase4-rollback-proof.mjs provenance > rollback-plan.json
       - name: Mettre à jour et relire la release TEST
         env:
           TOKEN: ${{ steps.auth.outputs.auth_token }}
@@ -147,8 +226,7 @@ jobs:
               '{source:{files:[{name:"firestore.rules",content:$content}]}}' |
               request -X POST --data-binary @- "$API/rulesets" | jq -er .name)
           else
-            next="$ROOT/rulesets/$PREVIOUS"
-            request "$API/rulesets/$PREVIOUS" | jq -e --arg name "$next" '.name == $name'
+            next=$(jq -er .rulesetName rollback-plan.json)
           fi
           [[ "$next" =~ ^projects/team-tool-test-data/rulesets/[A-Za-z0-9_-]+$ ]]
           request "$API/releases/cloud.firestore" | jq -e --arg name "$ROOT/rulesets/$EXPECTED" '.rulesetName == $name'
